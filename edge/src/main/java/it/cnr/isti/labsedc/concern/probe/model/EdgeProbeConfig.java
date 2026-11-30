@@ -5,11 +5,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * Rappresentazione minimale del YAML della probe per il mini-runtime edge.
- * Usa gli stessi nomi di campo di ProbeDefinition del runtime completo,
- * deserializzata con Jackson (identica struttura YAML).
- *
- * I campi non necessari all'edge (ingest, buffer) vengono ignorati.
+ * Definizione di una probe letta dal runtime edge: stesso YAML di ProbeDefinition nel
+ * Probe Manager di Concern (export Docker/JAR). I campi che l'edge non usa (buffer,
+ * deployment, autoStart, …) sono ignorati.
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class EdgeProbeConfig {
@@ -17,11 +15,20 @@ public class EdgeProbeConfig {
     public String id;
     public String name;
     public String probeType;
-    public boolean autoStart = true;
 
     public BrokerConfig    broker        = new BrokerConfig();
+    /** Sorgente attiva opzionale: una probe può avere solo l'ingest HTTP. */
     public SourceConfig    source;
+    /** Ingest HTTP opzionale (POST /ingest/{path}). */
+    public IngestConfig    ingest;
     public EventTemplate   eventTemplate = new EventTemplate();
+
+    public boolean hasIngest() { return ingest != null && ingest.enabled; }
+
+    public String ingestPath() {
+        if (!hasIngest()) return null;
+        return ingest.path != null && !ingest.path.isBlank() ? ingest.path : probeType;
+    }
 
     // ---------- nested ----------
 
@@ -47,11 +54,24 @@ public class EdgeProbeConfig {
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public static class IngestConfig {
+        public boolean enabled = true;
+        public String  path;
+        /** Ammette ${env.*}: con l'export il token sta in .env. */
+        public String  authToken;
+        public int     rateLimitPerSecond = 0;
+        /** passthrough (default) o template (applica eventTemplate.propertyPayload). */
+        public String  payloadMode = "passthrough";
+    }
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public static class EventTemplate {
         public String              name            = "ProbeEvent";
         public String              destinationId   = "Monitoring";
         public String              sessionId;
         public String              cepType         = "DROOLS";
+        /** senderID dell'evento: default ${probe.id}; ${node} per attribuire al nodo. */
+        public String              senderId        = "${probe.id}";
         public String              dataField;
         public Map<String, String> propertyPayload = new HashMap<>();
     }
