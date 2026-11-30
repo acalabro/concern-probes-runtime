@@ -7,7 +7,7 @@
     <parent>
         <groupId>it.cnr.isti.labsedc.concern.probes</groupId>
         <artifactId>concern-probes-runtime</artifactId>
-        <version>0.2.0-SNAPSHOT</version>
+        <version>0.3.0-SNAPSHOT</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
 
@@ -15,12 +15,18 @@
     <packaging>jar</packaging>
     <name>Concern Probe Edge Runtime</name>
     <description>
-        Minimal standalone runtime for a single CONCERN probe on an edge node.
+        Minimal standalone runtime for one or more CONCERN probes on an edge node.
         No Spring, no REST API, no UI, no SQLite buffer.
-        Just: read source → build ConcernBaseEvent → publish to ActiveMQ with retry+backoff.
+        Sources from concern-probe-sources (shared with the Probe Manager), optional HTTP
+        ingest (JDK httpserver), ConcernBaseEvent with probe JMS headers, retry+backoff.
     </description>
 
     <dependencies>
+        <!-- Adapter delle sorgenti, comuni con il Probe Manager di Concern -->
+        <dependency>
+            <groupId>it.cnr.isti.labsedc.concern.probes</groupId>
+            <artifactId>concern-probe-sources</artifactId>
+        </dependency>
         <dependency>
             <groupId>jakarta.jms</groupId>
             <artifactId>jakarta.jms-api</artifactId>

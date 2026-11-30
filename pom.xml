@@ -6,7 +6,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>it.cnr.isti.labsedc.concern.probes</groupId>
     <artifactId>concern-probes-runtime</artifactId>
-    <version>0.2.0-SNAPSHOT</version>
+    <version>0.3.0-SNAPSHOT</version>
     <packaging>pom</packaging>
     <name>Concern Probes Runtime</name>
     <description>
@@ -18,10 +18,12 @@
 
     <!-- ================================================================
          Multi-module build.
-         Ordine: edge prima (produce concern-probe-edge.jar),
-                 poi runtime (lo copia nella propria directory di lavoro).
+         Ordine: sources (adapter comuni a monitor ed edge), edge (produce
+                 concern-probe-edge.jar), poi runtime (lo copia nella propria
+                 directory di lavoro). Il monitor dipende da concern-probe-sources.
     ================================================================ -->
     <modules>
+        <module>sources</module>
         <module>edge</module>
         <module>runtime</module>
     </modules>
@@ -35,12 +37,23 @@
         <jackson.version>2.17.2</jackson.version>
         <slf4j.version>2.0.17</slf4j.version>
         <logback.version>1.5.12</logback.version>
+        <paho.version>1.2.5</paho.version>
     </properties>
 
     <!-- dependencyManagement: i moduli figli ereditano le versioni
          senza doverle ripetere, garantendo allineamento. -->
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>it.cnr.isti.labsedc.concern.probes</groupId>
+                <artifactId>concern-probe-sources</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.eclipse.paho</groupId>
+                <artifactId>org.eclipse.paho.client.mqttv3</artifactId>
+                <version>${paho.version}</version>
+            </dependency>
             <dependency>
                 <groupId>jakarta.jms</groupId>
                 <artifactId>jakarta.jms-api</artifactId>
