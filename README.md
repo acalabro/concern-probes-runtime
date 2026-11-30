@@ -8,6 +8,13 @@ Standalone, edge-deployable probe runtime for the [CONCERN Monitoring Infrastruc
 
 Probes are **declarative** (YAML files or REST API), run independently of the monitor, and publish `ConcernBaseEvent` messages to an ActiveMQ broker via JMS.
 
+> **Version 0.3.** Probe management now lives inside Concern as the **Probe Manager**
+> (Probes tab of the Concern dashboard: catalog, wizard, export, Fleet view).
+> This repository provides the pieces shared with it:
+> - `sources/` → **concern-probe-sources**: source adapters used by both the Probe Manager and the edge runtime
+> - `edge/` → **concern-probe-edge.jar**: the runtime that runs exported probes on edge nodes
+> - `runtime/`: the original standalone runtime with its own REST API and UI (kept for compatibility)
+
 ---
 
 ## 1. Build & startup
@@ -25,9 +32,16 @@ Probes are **declarative** (YAML files or REST API), run independently of the mo
 mvn -DskipTests package
 ```
 
-This builds two modules in order:
-1. `edge/` → `edge/target/concern-probe-edge.jar` (mini-runtime for edge nodes)
-2. `runtime/` → `runtime/target/concern-probes-runtime.jar` + copies the edge jar to the project root
+This builds three modules in order:
+1. `sources/` → `sources/target/concern-probe-sources-0.3.0-SNAPSHOT.jar` (shared source adapters)
+2. `edge/` → `edge/target/concern-probe-edge.jar` (runtime for edge nodes)
+3. `runtime/` → `runtime/target/concern-probes-runtime.jar` + copies the edge jar to the project root
+
+Concern needs the shared adapters in the local Maven repository; its `install.sh` runs:
+
+```bash
+mvn -DskipTests -pl sources,edge -am install
+```
 
 ### Run locally (no Docker)
 
@@ -55,13 +69,46 @@ The interactive startup script handles configuration automatically:
 
 | Variable | Description | Default |
 |---|---|---|
-| `PROBE_NODE_ID` | Physical node identity (→ `senderID`) | hostname |
+| `PROBE_NODE_ID` | Physical node identity (→ `property.probeNode`) | hostname |
 | `HTTP_PORT` | HTTP listen port | `8080` |
 | `PROBES_DIR` | Directory for probe YAML files | `config/probes` |
 | `BUFFER_DB_PATH` | SQLite offline buffer path | `data/buffer.sqlite` |
 | `ADMIN_TOKEN` | Bearer token for `/api/**` | *(none)* |
 | `BROKER_URL` | ActiveMQ broker URL | from probe YAML |
 | `EDGE_JAR_PATH` | Path to `concern-probe-edge.jar` for export | `concern-probe-edge.jar` |
+
+---
+
+## 1a. Edge runtime
+
+`concern-probe-edge.jar` runs one or more probes on a node without Concern. Packages are normally
+exported from the Probe Manager (Docker, JAR + systemd or YAML), but the jar can be used directly:
+
+```bash
+java -jar concern-probe-edge.jar                     # all *.yaml in config/probes/, else probe.yaml
+java -jar concern-probe-edge.jar probes/             # every probe YAML of a directory
+java -jar concern-probe-edge.jar room-temp.yaml      # a single probe
+```
+
+| Variable | Description | Default |
+|---|---|---|
+| `BROKER_URL`, `BROKER_USER`, `BROKER_PASSWORD` | Override the broker of every probe | from probe YAML |
+| `PROBE_NODE_ID` | Node name in `property.probeNode` and in the Fleet view | hostname |
+| `INGEST_PORT` | HTTP ingest port, opened if a probe has `ingest.enabled` | `8282` |
+| any `${env.NAME}` | Referenced by the YAML (secrets exported to `.env`) | — |
+
+What the edge runtime does:
+- runs the same source adapters as the Probe Manager (`concern-probe-sources`)
+- serves `POST /ingest/{path}` and `/ingest/{path}/batch` (200 sent, 400, 401, 404, 429, 503 broker unreachable); ingest-only probes are allowed
+- sets `senderID` from `eventTemplate.senderId` (default `${probe.id}`), so Concern attributes violations to the probe
+- adds the JMS headers `concernProbeId`, `concernProbeType`, `concernProbeNode`, used by the Fleet view of Concern
+- retries with exponential backoff (2 s → 60 s) while the broker is down; it has no disk buffer
+- exits when no probe has work left (e.g. a CSV replay without loop and no ingest)
+
+<!-- TODO image: export dialog of the Concern Probe Manager -->
+![Probe export](https://github.com/acalabro/concern-probes-runtime/blob/main/export.jpg?raw=true)
+<!-- TODO image: Fleet view of Concern with probes running on edge nodes -->
+![Fleet view](https://github.com/acalabro/concern-probes-runtime/blob/main/fleet.jpg?raw=true)
 
 ---
 
@@ -95,6 +142,7 @@ source:
 eventTemplate:
   name:      "TemperatureReading"
   cepType:   "DROOLS"
+  senderId:  "${probe.id}"        # default; "${node}" attributes events to the node
   dataField: "${payload.value}"
 
 buffer:
@@ -109,6 +157,7 @@ Every event sent to the monitor carries a structured `property` JSON field:
 ```json
 {
   "schemaVersion": "1.0",
+  "probeId":    "temperature-probe",
   "probeType":  "ConcernTemperatureProbe",
   "probeNode":  "edge-01",
   "producedAt": 1714000000000,
@@ -116,6 +165,9 @@ Every event sent to the monitor carries a structured `property` JSON field:
   "payload":    { "value": 42.7, "ts": 1714000000000 }
 }
 ```
+
+`senderID` of the event is the probe id (`eventTemplate.senderId`), so violations stored by Concern
+point to the probe that produced the event; the node stays in `property.probeNode`.
 
 ### HTTP ingest (push mode)
 
@@ -245,6 +297,54 @@ source:
 
 ---
 
+### `host-metrics` — CPU, memory and disk of the node
+
+```yaml
+source:
+  type: host-metrics
+  config:
+    intervalMs: 5000
+    diskPath:   "/"
+    metric:     "cpuPct"      # copied into payload.value: cpuPct | memUsedPct | diskUsedPct | loadAverage
+```
+
+Payload produced: `{ "cpuPct", "loadAverage", "memUsedPct", "memUsedMB", "memTotalMB", "diskUsedPct", "diskFreeMB", "value", "ts" }`
+
+---
+
+### `tcp-check` — reachability and latency
+
+```yaml
+source:
+  type: tcp-check
+  config:
+    host:       "db.example.org"   # required
+    port:       5432               # required
+    intervalMs: 10000
+    timeoutMs:  3000
+```
+
+Payload produced: `{ "host", "port", "reachable", "latencyMs", "value": <latency or -1>, "ts" }`
+
+---
+
+### `mqtt` — bridge from an MQTT topic
+
+```yaml
+source:
+  type: mqtt
+  config:
+    brokerUrl: "tcp://mqtt.example.org:1883"   # required
+    topic:     "sensors/+/temp"                # required, wildcards allowed
+    qos:       0
+    username:  "probe"
+    password:  "${env.MQTT_PASSWORD}"
+```
+
+A JSON object message becomes the payload, anything else `{ "value": ... }`; `mqttTopic` is always added.
+
+---
+
 ### Event template — shaping the event
 
 ```yaml
@@ -267,6 +367,8 @@ Supported placeholders in `dataField` and `propertyPayload` values:
 | `${uuid}` | Fresh UUID |
 | `${now}` | Current epoch ms |
 | `${env.VAR}` | Environment variable |
+| `${probe.id}` | Id of the probe |
+| `${node}` | Node id (`PROBE_NODE_ID`) |
 
 ---
 
@@ -337,14 +439,19 @@ docker compose up --build -d
 
 ```
 concern-probes-runtime/
-├── pom.xml                          # parent (multi-module): edge → runtime
-├── edge/                            # mini-runtime for edge nodes
+├── pom.xml                          # parent (multi-module): sources → edge → runtime
+├── sources/                         # concern-probe-sources, shared with the Concern Probe Manager
+│   └── src/main/java/.../probes/source/
+│       ├── SourceAdapter, SourceRunner, SourceSink, SourceLog, ParamSpec, SourceRegistry
+│       └── 7 adapters (synthetic, csv-file, tail-file, http-poll, host-metrics, tcp-check, mqtt)
+├── edge/                            # runtime for edge nodes (concern-probe-edge.jar)
 │   ├── pom.xml
 │   └── src/main/java/.../probe/
-│       ├── EdgeProbeMain.java
-│       ├── jms/EdgePublisher.java   # JMS + exponential backoff retry
+│       ├── EdgeProbeMain.java       # loads one YAML or a directory of probes
+│       ├── EdgeProbe.java           # source + event builder + publisher of one probe
+│       ├── ingest/EdgeIngestServer.java   # HTTP ingest (com.sun.net.httpserver)
+│       ├── jms/EdgePublisher.java   # JMS headers + exponential backoff retry
 │       ├── model/EdgeProbeConfig.java
-│       ├── source/                  # 4 adapters (synthetic, csv-file, tail-file, http-poll)
 │       └── util/                    # EdgeEventBuilder, EdgePlaceholderResolver
 ├── runtime/                         # full runtime (REST API, UI, buffer)
 │   ├── pom.xml                      # copies concern-probe-edge.jar to project root after build
